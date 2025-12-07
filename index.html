@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>BOMB GAZA SIM!!!!</title>
+<style>
+  html,body{height:100%;margin:0;background:#07102a;color:#e6eef8;font-family:system-ui,Roboto,Arial}
+  #gameWrap{display:flex;flex-direction:column;align-items:center;padding:12px}
+  canvas{background:linear-gradient(#87CEEB, #9bd0ff 40%, #cfe8ff 60%);border:6px solid #0b1530;box-shadow:0 8px 30px rgba(2,6,23,0.8);}
+  .hud{width:900px;display:flex;justify-content:space-between;align-items:center;margin:8px 0}
+  .panel{background:rgba(11,21,48,0.7);padding:6px 10px;border-radius:8px}
+  button{background:#144; color:#dff; border:none; padding:8px 12px; border-radius:8px; cursor:pointer}
+  button:active{transform:translateY(1px)}
+  .footer{font-size:13px;margin-top:8px;color:#bcd}
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <h2 style="margin:0 0 6px 0">bomb gaza sim</h2>
+  <div class="hud">
+    <div class="panel">gaza's destroyed: <span id="destroyed">0</span>/5</div>
+    <div class="panel">ultra butt digger Health: <span id="bossHp">—</span></div>
+    <div class="panel">tuff: <span id="score">0</span></div>
+    <div>
+      <button id="restart">restart</button>
+    </div>
+  </div>
+  <canvas id="c" width="900" height="520"></canvas>
+  <div class="footer">tuff ahh mangos</div>
+</div>
+
+<script>
+// Plane Bomber — single-file HTML Canvas game
+// Controls: Move mouse to aim. Left click to drop bombs (in building phase) or to fire (in boss phase).
+// Goal: Destroy 5 buildings to spawn the boss. Shoot the boss with gatling gun.
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+let mouse = {x: W/2, y: H/2, down:false};
+let destroyedCount = 0, score = 0;
+let boss = null;
+let gameOver = false;
+
+const uiDestroyed = document.getElementById('destroyed');
+const uiBossHp = document.getElementById('bossHp');
+const uiScore = document.getElementById('score');
+const restartBtn = document.getElementById('restart');
+
+restartBtn.onclick = setup;
+
+window.addEventListener('mousemove', e=>{
+  const rect = canvas.getBoundingClientRect();
+  mouse.x = (e.clientX - rect.left) * (canvas.width / rect.width);
+  mouse.y = (e.clientY - rect.top) * (canvas.height / rect.height);
+});
+window.addEventListener('mousedown', ()=> mouse.down = true);
+window.addEventListener('mouseup', ()=> mouse.down = false);
+window.addEventListener('contextmenu', e=>{ e.preventDefault(); if(shieldCooldown<=0){ shieldActive=true; shieldCooldown=0.9; setTimeout(()=>shieldActive=false,1); } });
+window.addEventListener('keydown', e=>{ if(e.key==='r' || e.key==='R') setup(); });
+
+// Entities
+let plane;
+let enemyBullets = [];
+let shieldActive = false;
+let shieldCooldown = 0;
+let bombs = [];
+let bullets = [];
+let buildings = [];
+
+function setup(){
+  destroyedCount = 0; score = 0; gameOver=false; boss = null;
+  uiDestroyed.textContent = destroyedCount;
+  uiBossHp.textContent = '—';
+  uiScore.textContent = score;
+
+  plane = {
+    x: W/2, y: 80, speed: 180, w:64, h:28, vx:140
+  };
+
+  bombs = [];
+  bullets = [];
+  buildings = [];
+
+  // create random buildings across ground
+  const cols = 9;
+  const gap = 10;
+  const groundY = H - 80;
+  const bWidth = Math.floor((W - (cols+1)*gap)/cols);
+  for(let i=0;i<cols;i++){
+    const w = bWidth;
+    const x = gap + i*(w+gap);
+    const h = 60 + Math.floor(Math.random()*140);
+    buildings.push({x, y: groundY - h, w, h, hp: 1 + Math.floor(h/100)});
+  }
+}
+
+function spawnBoss(){
+  boss = {
+    x: W/2, y: 120, w:160, h:80, hp: 200,
+    vx: 60, phaseTimer:0
+  };
+  uiBossHp.textContent = boss.hp;
+}
+
+// simple helpers
+function clamp(a,l,u){return Math.max(l,Math.min(u,a));}
+
+// Bomb dropping
+function dropBomb(){
+  bombs.push({x: plane.x, y: plane.y+18, vy: 0, r:8, exploded:false});
+}
+
+// Gatling fire
+let fireCooldown = 0;
+function fireBullet(){
+  const angle = Math.atan2(mouse.y - plane.y, mouse.x - plane.x);
+  const speed = 520;
+  bullets.push({x: plane.x + Math.cos(angle)*40, y: plane.y + Math.sin(angle)*20, vx: Math.cos(angle)*speed, vy: Math.sin(angle)*speed, r:4});
+  fireCooldown = 0.04; // 25 shots per second approx
+}
+
+// Physics and game loop
+let last = performance.now();
+function loop(now){
+  const dt = Math.min(0.05, (now - last)/1000);
+  last = now;
+  update(dt);
+  render();
+  if(!gameOver) requestAnimationFrame(loop);
+}
+
+function update(dt){
+  if(shieldCooldown>0) shieldCooldown -= dt;
+  // spawn boss when 5 buildings destroyed
+  if(!boss && destroyedCount >= 5){ spawnBoss(); }
+  // plane auto-moves horizontally; player only aims with mouse
+  plane.x += plane.vx * dt;
+  if(plane.x > W-80 || plane.x < 80) plane.vx *= -1;
+
+  // move plane slightly towards mouse x for visual feeling
+  const dx = mouse.x - plane.x;
+  plane.x += clamp(dx, -200*dt, 200*dt);
+
+  // bombs
+  for(let b of bombs){
+    if(b.exploded) continue;
+    b.vy += 800 * dt;
+    b.y += b.vy * dt;
+    // ground or building collision
+    if(b.y > H - 90){ b.exploded = true; explode(b.x, b.y); }
+    else{
+      // check building collision
+      for(let building of buildings){
+        if(building.hp>0 && b.x > building.x && b.x < building.x + building.w && b.y + b.r > building.y){
+          b.exploded = true; explode(b.x, building.y + 10);
+          break;
+        }
+      }
+    }
+  }
+  bombs = bombs.filter(b=> !b.exploded || (b.exploded && b._age < 0.2));
+
+  // bullets (gatling)
+  for(let i=bullets.length-1;i>=0;i--){
+    const bl = bullets[i];
+    bl.x += bl.vx * dt; bl.y += bl.vy * dt;
+    // remove offscreen
+    if(bl.x< -50 || bl.x>W+50 || bl.y< -50 || bl.y>H+50) bullets.splice(i,1);
+    // hit boss
+    if(boss){
+      if(bl.x > boss.x - boss.w/2 && bl.x < boss.x + boss.w/2 && bl.y > boss.y - boss.h/2 && bl.y < boss.y + boss.h/2){
+        boss.hp -= 1; bullets.splice(i,1); score += 5; uiScore.textContent = score;
+        uiBossHp.textContent = Math.max(0,boss.hp);
+        if(boss.hp<=0){
+          score += 200; uiScore.textContent = score;
+          boss = null; uiBossHp.textContent = '—';
+          // reset destroyed count so player can continue
+          destroyedCount = 0; uiDestroyed.textContent = destroyedCount;
+        }
+      }
+    }
+  }
+
+  // simple exploding effect age counter
+  for(let b of bombs) if(b.exploded){ b._age = (b._age||0) + dt; }
+
+  // boss
+  // draw enemy bullets
+  ctx.fillStyle = '#ff4444';
+  for(let eb of enemyBullets){ ctx.beginPath(); ctx.arc(eb.x, eb.y, 6, 0, Math.PI*2); ctx.fill(); }
+
+  // boss behaviour
+  if(boss){
+    boss.x += boss.vx * dt;
+    if(boss.x < boss.w/2 + 10 || boss.x > W - boss.w/2 - 10) boss.vx *= -1;
+    boss.phaseTimer += dt;
+    // boss shoots every second
+    if(boss.phaseTimer >= 1){
+      boss.phaseTimer = 0;
+      enemyBullets.push({x: boss.x, y: boss.y + boss.h/2, vy: 300});
+    }
+  }
+
+  // enemy bullet movement and collision
+  for(let i=enemyBullets.length-1;i>=0;i--){
+    const eb = enemyBullets[i];
+    eb.y += eb.vy * dt;
+    if(eb.y > H+50) enemyBullets.splice(i,1);
+    // collision with player
+    if(!shieldActive && eb.y > plane.y-10 && eb.y < plane.y+10 && Math.abs(eb.x - plane.x) < 30){
+      gameOver = true;
+    }
+  }
+
+  // fire control
+  if(fireCooldown > 0) fireCooldown -= dt;
+  if(mouse.down){
+    if(boss){
+      // boss phase: fire continuously if cooldown allows
+      if(fireCooldown <= 0) fireBullet();
+    } else {
+      // building phase: drop bomb when clicked (prevent spamming with short cooldown)
+      if(fireCooldown <= 0){ dropBomb(); fireCooldown = 0.25; }
+    }
+  }
+}
+
+function explode(x,y){
+  // detect which buildings are hit within an explosion radius
+  const radius = 40;
+  for(let b of buildings){
+    if(b.hp <= 0) continue;
+    // nearest point on building box to explosion
+    const nx = clamp(x, b.x, b.x + b.w);
+    const ny = clamp(y, b.y, b.y + b.h);
+    const dist = Math.hypot(x - nx, y - ny);
+    if(dist <= radius + 8){
+      b.hp -= 1;
+      score += 20; uiScore.textContent = score;
+      if(b.hp <= 0){ destroyedCount += 1; uiDestroyed.textContent = destroyedCount; }
+    }
+  }
+  // small visual particle / sound placeholder (no sound)
+}
+
+function render(){
+  // background sky already via CSS; clear canvas
+  ctx.clearRect(0,0,W,H);
+
+  // draw clouds (simple)
+  for(let i=0;i<6;i++){
+    const cx = ((i*187) + (performance.now()/20)) % (W+200) - 100;
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.beginPath(); ctx.ellipse(cx, 60 + (i%2)*14, 40,20,0,0,Math.PI*2); ctx.fill();
+  }
+
+  // ground
+  ctx.fillStyle = '#2b5a2b';
+  ctx.fillRect(0,H-80,W,80);
+  // draw runway strip
+  ctx.fillStyle = '#1b2a2f'; ctx.fillRect(0,H-96,W,16);
+
+  // draw buildings
+  for(let b of buildings){
+    ctx.save();
+    ctx.fillStyle = b.hp>0 ? '#8b5a38' : 'rgba(120,120,120,0.25)';
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    // windows
+    if(b.hp>0){
+      ctx.fillStyle = '#ffd';
+      for(let wx=b.x+8; wx < b.x + b.w - 10; wx += 18){
+        for(let wy=b.y+8; wy < b.y + b.h - 8; wy += 18){
+          ctx.fillRect(wx, wy, 10, 8);
+        }
+      }
+    }
+    // hp bar
+    if(b.hp>0){
+      ctx.fillStyle = '#000'; ctx.fillRect(b.x, b.y - 8, b.w, 6);
+      ctx.fillStyle = '#2bd34a'; ctx.fillRect(b.x, b.y - 8, b.w * (b.hp/3), 6);
+    }
+    ctx.restore();
+  }
+
+  // draw plane (simple)
+  ctx.save();
+  ctx.translate(plane.x, plane.y);
+  // shadow
+  ctx.beginPath(); ctx.ellipse(-6, 16, 28, 8, 0, 0, Math.PI*2); ctx.fillStyle='rgba(0,0,0,0.15)'; ctx.fill();
+  // body
+  ctx.fillStyle = '#b12b2b'; ctx.fillRect(-32, -12, 64, 20);
+  // cockpit
+  ctx.fillStyle = '#cfe9ff'; ctx.fillRect(4, -10, 18, 12);
+  // wings
+  ctx.beginPath(); ctx.moveTo(-24,6); ctx.lineTo(0,22); ctx.lineTo(24,6); ctx.closePath(); ctx.fillStyle='#7f1f1f'; ctx.fill();
+  // prop (decor)
+  ctx.beginPath(); ctx.arc(-36, -2, 8, 0, Math.PI*2); ctx.fillStyle='#262626'; ctx.fill();
+  ctx.restore();
+
+  // bombs
+  for(let b of bombs){
+    if(!b.exploded){
+      ctx.beginPath(); ctx.fillStyle='#333'; ctx.ellipse(b.x, b.y, b.r, b.r*1.3, 0, 0, Math.PI*2); ctx.fill();
+      // little flame tail
+      ctx.beginPath(); ctx.moveTo(b.x, b.y+6); ctx.lineTo(b.x-6, b.y+14); ctx.lineTo(b.x+6, b.y+14); ctx.fillStyle='rgba(255,140,0,0.8)'; ctx.fill();
+    } else {
+      // explosion
+      const age = b._age || 0;
+      const s = 1 + age*6;
+      ctx.beginPath(); ctx.fillStyle = `rgba(255,200,40,${0.9 - age})`; ctx.arc(b.x, b.y, 12*s,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.fillStyle = `rgba(255,90,30,${0.6 - age})`; ctx.arc(b.x, b.y, 6*s,0,Math.PI*2); ctx.fill();
+    }
+  }
+
+  // bullets
+  ctx.fillStyle = '#fff';
+  for(let bl of bullets){ ctx.beginPath(); ctx.ellipse(bl.x, bl.y, bl.r, bl.r, 0, 0, Math.PI*2); ctx.fill(); }
+
+  // shield visual
+  if(shieldActive){
+    ctx.beginPath(); ctx.arc(plane.x, plane.y, 40, 0, Math.PI*2);
+    ctx.strokeStyle='rgba(100,200,255,0.8)'; ctx.lineWidth=4; ctx.stroke();
+  }
+
+  // crosshair
+  ctx.save();
+  ctx.globalAlpha = 0.85;
+  ctx.beginPath(); ctx.moveTo(mouse.x - 12, mouse.y); ctx.lineTo(mouse.x + 12, mouse.y); ctx.moveTo(mouse.x, mouse.y - 12); ctx.lineTo(mouse.x, mouse.y + 12);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.restore();
+
+  // boss
+  if(boss){
+    ctx.save(); ctx.translate(boss.x, boss.y);
+    // body
+    ctx.fillStyle = '#333'; ctx.fillRect(-boss.w/2, -boss.h/2, boss.w, boss.h);
+    // cockpit
+    ctx.fillStyle = '#7ff'; ctx.fillRect(-20, -boss.h/2 + 8, 40, 16);
+    // turret visuals
+    ctx.fillStyle = '#999'; ctx.fillRect(-boss.w/2, boss.h/2 - 10, boss.w, 8);
+    ctx.restore();
+  }
+
+  // HUD overlays
+  ctx.fillStyle = '#ffffffbb'; ctx.font = '14px system-ui'; ctx.fillText('Phase: ' + (boss ? 'Boss — Gatling Active' : 'Bomb the buildings'), 12, 18);
+}
+
+setup(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
